@@ -31,3 +31,18 @@ npm install
 npm run dev      # Démarrer en local (http://localhost:5173)
 npm run lint     # Vérifier le code
 npm run build    # Compiler pour la production
+
+### Pipeline CI/CD (GitHub Actions)
+
+Le workflow `.github/workflows/ci-cd.yml` se déclenche sur `push` / `pull_request` vers `main`, sur les tags `v*` ou manuellement (`workflow_dispatch`). Il s'exécute en deux étapes :
+
+1. **Tests, Lint & Build** (`backend` et `frontend` en parallèle)
+   - Installation des dépendances (`npm ci`) et lint (`npm run lint`)
+   - Build de production du frontend (`npm run build`)
+   - Smoke test HTTP du backend (`GET /api/todos`)
+
+2. **Build Docker, Scan & Push ECR**
+   - Lint des `Dockerfile` avec **Hadolint**
+   - Build des images `linux/amd64` avec **Docker Buildx**
+   - Analyse de vulnérabilités avec **Trivy** (export du rapport SARIF vers GitHub Security / artefacts, et échec bloquant sur les vulnérabilités `CRITICAL`)
+   - Push des images vérifiées vers **Amazon ECR** (uniquement hors pull request)
