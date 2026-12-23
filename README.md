@@ -46,3 +46,13 @@ Le workflow `.github/workflows/ci-cd.yml` se déclenche sur `push` / `pull_reque
    - Build des images `linux/amd64` avec **Docker Buildx**
    - Analyse de vulnérabilités avec **Trivy** (export du rapport SARIF vers GitHub Security / artefacts, et échec bloquant sur les vulnérabilités `CRITICAL`)
    - Push des images vérifiées vers **Amazon ECR** (uniquement hors pull request)
+
+3. **Déploiement sur Amazon ECS (Fargate)** (`main` uniquement, hors pull request)
+   - Enregistrement d'une nouvelle révision de task definition (`.aws/task-definition-*.json`) pointant vers l'image taguée `sha-<commit>`
+   - Vérification des secrets requis (`TG_FRONTEND_ARN`, `TG_BACKEND_ARN`, `SUBNETS`, `SECURITY_GROUPS`)
+   - Création automatique du service ECS s'il n'existe pas (avec circuit breaker et rollback activés), ou mise à jour s'il est déjà actif
+   - Attente de la stabilité des services (`aws ecs wait services-stable`)
+
+4. **Auto Scaling ECS**
+   - Configuration d'**Application Auto Scaling** sur les services ECS (`frontend` et `backend`)
+   - Ajustement automatique du nombre de tâches (entre un minimum et un maximum définis) en fonction de la charge (ex. nbre de requettes) pour absorber les pics de trafic tout en maîtrisant les coûts

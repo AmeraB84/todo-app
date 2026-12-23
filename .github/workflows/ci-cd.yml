@@ -232,6 +232,9 @@ jobs:
             container: frontend
             port: 8080
             tg_var: TG_FRONTEND_ARN
+            min_tasks: 1
+            max_tasks: 2
+            resource_label: app/alb-todo-poc/25e7d50012a77b02/targetgroup/todo-frontend-tg/10ff466ebfe13a4be4
           - name: backend
             repo: poc/todo-backend
             service: todo-backend-service
@@ -239,6 +242,9 @@ jobs:
             container: backend
             port: 3001
             tg_var: TG_BACKEND_ARN
+            min_tasks: 1
+            max_tasks: 3
+            resource_label: app/alb-todo-poc/25e7d50012a77b02/targetgroup/todo-backend-tg/109da3d39a59204590
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -306,13 +312,43 @@ jobs:
               --cluster "$ECS_CLUSTER" \
               --service-name "$SERVICE" \
               --task-definition "$TASK_ARN" \
-              --desired-count 1 \
+              --desired-count "$MIN_TASKS" \
               --launch-type FARGATE \
               --network-configuration "awsvpcConfiguration={subnets=[${{ secrets.SUBNETS }}],securityGroups=[${{ secrets.SECURITY_GROUPS }}],assignPublicIp=ENABLED}" \
               --load-balancers "targetGroupArn=$TG_ARN,containerName=$CONTAINER,containerPort=$PORT" \
               --health-check-grace-period-seconds 60 \
               --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true}"
           fi
+      - name: Configure auto scaling
+        if: matrix.autoscale == true
+        env:
+          SERVICE: ${{ matrix.service }}
+          RESOURCE_LABEL: ${{ matrix.resource_label }}
+          MIN_TASKS: ${{ matrix.min_tasks }}
+          MAX_TASKS: ${{ matrix.max_tasks }}
+        run: |
+          aws application-autoscaling register-scalable-target \
+            --service-namespace ecs \
+            --scalable-dimension ecs:service:DesiredCount \
+            --resource-id "service/$ECS_CLUSTER/$SERVICE" \
+            --min-capacity "$MIN_TASKS" \
+            --max-capacity "$MAX_TASKS"
+
+          aws application-autoscaling put-scaling-policy \
+            --service-namespace ecs \
+            --scalable-dimension ecs:service:DesiredCount \
+            --resource-id "service/$ECS_CLUSTER/$SERVICE" \
+            --policy-name ALBRequestCountPerTarget \
+            --policy-type TargetTrackingScaling \
+            --target-tracking-scaling-policy-configuration "{
+              \"TargetValue\": 10,
+              \"PredefinedMetricSpecification\": {
+                \"PredefinedMetricType\": \"ALBRequestCountPerTarget\",
+                \"ResourceLabel\": \"$RESOURCE_LABEL\"
+              },
+              \"ScaleOutCooldown\": 60,
+              \"ScaleInCooldown\": 30
+            }"
 
       - name: Wait for service stability
         run: |
