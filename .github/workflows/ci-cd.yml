@@ -208,4 +208,114 @@ jobs:
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY"                                                                                                                                                      
+  # ---------------------------------------------------------------
+  # 3) Déploiement : un service ECS par composant (main uniquement)
+  # ---------------------------------------------------------------
+  deploy:
+    needs: build-scan-push
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: frontend
+            repo: poc/todo-frontend
+            service: todo-frontend-service
+            task_file: .aws/task-definition-frontend.json
+            container: frontend
+            port: 8080
+            tg_var: TG_FRONTEND_ARN
+          - name: backend
+            repo: poc/todo-backend
+            service: todo-backend-service
+            task_file: .aws/task-definition-backend.json
+            container: backend
+            port: 3001
+            tg_var: TG_BACKEND_ARN
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Compute image tag
+        id: vars
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Render task definition
+        id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: ${{ matrix.task_file }}
+          container-name: ${{ matrix.container }}
+          image: ${{ env.ECR_REGISTRY }}/${{ matrix.repo }}:${{ steps.vars.outputs.tag }}
+
+      - name: Register task definition
+        id: register
+        run: |
+          ARN=$(aws ecs register-task-definition \
+            --cli-input-json "file://${{ steps.render.outputs.task-definition }}" \
+            --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+      - name: Check required secrets
+        env:
+          TG_ARN: ${{ secrets[matrix.tg_var] }}
+          SUBNETS: ${{ secrets.SUBNETS }}
+          SECURITY_GROUPS: ${{ secrets.SECURITY_GROUPS }}
+        run: |
+          missing=0
+          [ -z "$TG_ARN" ] && echo "::error::Secret ${{ matrix.tg_var }} manquant" && missing=1
+          [ -z "$SUBNETS" ] && echo "::error::Secret SUBNETS manquant" && missing=1
+          [ -z "$SECURITY_GROUPS" ] && echo "::error::Secret SECURITY_GROUPS manquant" && missing=1
+          exit $missing
+
+      - name: Create or update ECS service
+        env:
+          SERVICE: ${{ matrix.service }}
+          TASK_ARN: ${{ steps.register.outputs.arn }}
+          CONTAINER: ${{ matrix.container }}
+          PORT: ${{ matrix.port }}
+          TG_ARN: ${{ secrets[matrix.tg_var] }}
+          MIN_TASKS: ${{ matrix.min_tasks }}
+        run: |
+          STATUS=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" --services "$SERVICE" \
+            --query 'services[0].status' --output text 2>/dev/null || echo "MISSING")
+
+          if [ "$STATUS" = "ACTIVE" ]; then
+            echo "Service existant : mise à jour"
+            aws ecs update-service \
+              --cluster "$ECS_CLUSTER" \
+              --service "$SERVICE" \
+              --task-definition "$TASK_ARN"
+          else
+            echo "Service absent : création"
+            aws ecs create-service \
+              --cluster "$ECS_CLUSTER" \
+              --service-name "$SERVICE" \
+              --task-definition "$TASK_ARN" \
+              --desired-count 1 \
+              --launch-type FARGATE \
+              --network-configuration "awsvpcConfiguration={subnets=[${{ secrets.SUBNETS }}],securityGroups=[${{ secrets.SECURITY_GROUPS }}],assignPublicIp=ENABLED}" \
+              --load-balancers "targetGroupArn=$TG_ARN,containerName=$CONTAINER,containerPort=$PORT" \
+              --health-check-grace-period-seconds 60 \
+              --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true}"
+          fi
+
+      - name: Wait for service stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "${{ matrix.service }}"
