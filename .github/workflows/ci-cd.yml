@@ -232,6 +232,7 @@ jobs:
             container: frontend
             port: 8080
             tg_var: TG_FRONTEND_ARN
+            autoscale: true
             min_tasks: 1
             max_tasks: 2
             resource_label: app/alb-todo-poc/25e7d50012a77b02/targetgroup/todo-frontend-tg/10ff466ebfe13a4be4
@@ -242,6 +243,7 @@ jobs:
             container: backend
             port: 3001
             tg_var: TG_BACKEND_ARN
+            autoscale: true
             min_tasks: 1
             max_tasks: 3
             resource_label: app/alb-todo-poc/25e7d50012a77b02/targetgroup/todo-backend-tg/109da3d39a59204590
