@@ -89,6 +89,7 @@ export default function App() {
     <main className="page">
       <section className="card">
         <h1>To-Do List</h1>
+        <p>Application déployée automatiquement sur AWS ECS via GitHub Actions.</p>
         <form onSubmit={handleAddTodo} className="add-form">
           <input
             type="text"
